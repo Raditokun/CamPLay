@@ -1,0 +1,7 @@
+2026-11-26T03:11:52.895Z EPERM: operation not permitted, mkdir 'D:\tmp\.gstack'
+Error: EPERM: operation not permitted, mkdir 'D:\tmp\.gstack'
+    at Module.mkdirSync (node:fs:1349:26)
+    at mkdirSecure (file:///C:/Users/user/.agents/skills/gstack/browse/dist/server-node.mjs:119:6)
+    at BrowserManager.launchHeaded (file:///C:/Users/user/.agents/skills/gstack/browse/dist/server-node.mjs:1727:9)
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async start (file:///C:/Users/user/.agents/skills/gstack/browse/dist/server-node.mjs:22682:7)
