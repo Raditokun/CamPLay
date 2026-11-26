@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../app/ArtworkRule.cs" Link="ArtworkRule.cs" />
+    <Compile Include="../../app/Settings.cs" Link="Settings.cs" />
+    <Compile Include="../../app/OutputWorkspace.cs" Link="OutputWorkspace.cs" />
+    <Compile Include="../../app/VoiceGate.cs" Link="VoiceGate.cs" />
+  </ItemGroup>
+</Project>

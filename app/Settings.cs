@@ -40,27 +40,17 @@ internal sealed class Settings
     public double Loud { get; set; } = -18;
     public int HoldMs { get; set; } = 180;
     public string?[] Images { get; set; } = new string?[3];
+    public string?[] StarterNames { get; set; } = new string?[3];
+    public List<ArtworkRule> CustomArtwork { get; set; } = [];
+
+    public string StarterName(int index) => StarterNames[index] ?? ((Pose)index).ToString();
 
     public static Settings Load()
     {
         if (!File.Exists(FileName)) return new Settings();
         try
         {
-            var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FileName)) ?? new Settings();
-            settings.Webcam ??= new Framing();
-            settings.Avatar ??= new Framing { Size = 90 };
-            settings.Webcam.Normalize();
-            settings.Avatar.Normalize();
-            settings.Opacity = Math.Clamp(settings.Opacity, 0, 100);
-            settings.Brightness = Math.Clamp(settings.Brightness, -60, 60);
-            settings.Contrast = Math.Clamp(settings.Contrast, 25, 200);
-            settings.Saturation = Math.Clamp(settings.Saturation, 0, 200);
-            settings.Talk = Math.Clamp(settings.Talk, MinTalk, MaxLoud - ThresholdGap);
-            settings.Loud = Math.Clamp(settings.Loud, settings.Talk + ThresholdGap, MaxLoud);
-            settings.HoldMs = Math.Clamp(settings.HoldMs, 0, 600);
-            settings.MicId ??= "";
-            settings.Images = (settings.Images ?? []).Concat(new string?[3]).Take(3).ToArray();
-            return settings;
+            return FromJson(File.ReadAllText(FileName));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -69,10 +59,27 @@ internal sealed class Settings
         }
     }
 
-    public void Save()
+    internal static Settings FromJson(string json) => (JsonSerializer.Deserialize<Settings>(json) ?? new Settings()).Normalize();
+
+    internal Settings Normalize()
     {
-        Directory.CreateDirectory(Folder);
-        File.WriteAllText(FileName + ".tmp", JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(FileName + ".tmp", FileName, overwrite: true);
+        var settings = this;
+        settings.Webcam ??= new Framing();
+        settings.Avatar ??= new Framing { Size = 90 };
+        settings.Webcam.Normalize();
+        settings.Avatar.Normalize();
+        settings.Opacity = Math.Clamp(settings.Opacity, 0, 100);
+        settings.Brightness = Math.Clamp(settings.Brightness, -60, 60);
+        settings.Contrast = Math.Clamp(settings.Contrast, 25, 200);
+        settings.Saturation = Math.Clamp(settings.Saturation, 0, 200);
+        settings.Talk = Math.Clamp(settings.Talk, MinTalk, MaxLoud - ThresholdGap);
+        settings.Loud = Math.Clamp(settings.Loud, settings.Talk + ThresholdGap, MaxLoud);
+        settings.HoldMs = Math.Clamp(settings.HoldMs, 0, 600);
+        settings.MicId ??= "";
+        settings.Images = (settings.Images ?? []).Concat(new string?[3]).Take(3).ToArray();
+        settings.StarterNames = (settings.StarterNames ?? []).Concat(new string?[3]).Take(3).Select(ArtworkRule.CleanName).ToArray();
+        settings.CustomArtwork = (settings.CustomArtwork ?? []).Where(rule => rule != null && rule.Normalize()).ToList();
+        return settings;
     }
+
 }

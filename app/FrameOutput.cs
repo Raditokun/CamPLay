@@ -9,15 +9,17 @@ internal sealed class FrameOutput : IDisposable
     public const int Stride = Width * 4;
     public const int Bytes = Stride * Height;
     private const long Signature = 0x3159414C504D4143;
-    private readonly Mutex gate = new(false, @"Local\Camplay.f4a87aa9.frame-lock.v1");
+    private readonly Mutex gate;
     private readonly MemoryMappedFile map;
     private readonly MemoryMappedViewAccessor view;
 
-    public FrameOutput()
+    public FrameOutput(Guid? outputId = null)
     {
+        var token = outputId == null || outputId == OutputTab.FirstId ? "f4a87aa9" : outputId.Value.ToString("N");
+        gate = new Mutex(false, $@"Local\Camplay.{token}.frame-lock.v1");
         try
         {
-            map = MemoryMappedFile.CreateOrOpen(@"Local\Camplay.f4a87aa9.frames.v1", Bytes + 16);
+            map = MemoryMappedFile.CreateOrOpen($@"Local\Camplay.{token}.frames.v1", Bytes + 16);
             try { view = map.CreateViewAccessor(0, Bytes + 16); }
             catch { map.Dispose(); throw; }
         }

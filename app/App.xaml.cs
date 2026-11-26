@@ -1,4 +1,5 @@
 using System.IO;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -17,7 +18,25 @@ public partial class App : Application
         base.OnStartup(e);
         if (e.Args is [CameraSetup.InstallArgument] or [CameraSetup.RemoveArgument])
         {
-            Shutdown(CameraSetup.RunElevated(e.Args[0] == CameraSetup.RemoveArgument));
+            var remove = e.Args[0] == CameraSetup.RemoveArgument;
+            Shutdown(CameraSetup.RunElevated(remove, OutputTab.FirstId, 1, all: remove));
+            return;
+        }
+        if (e.Args is [CameraSetup.InstallArgument or CameraSetup.RemoveArgument, var value, var count] &&
+            Guid.TryParse(value, out var id) && int.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+        {
+            Shutdown(CameraSetup.RunElevated(e.Args[0] == CameraSetup.RemoveArgument, id, number));
+            return;
+        }
+        if (e.Args is [CameraSetup.InstallUserArgument or CameraSetup.RemoveUserArgument, var userValue, var userCount] &&
+            Guid.TryParse(userValue, out var userId) && int.TryParse(userCount, NumberStyles.None, CultureInfo.InvariantCulture, out var userNumber))
+        {
+            Shutdown(CameraSetup.RunUser(e.Args[0] == CameraSetup.RemoveUserArgument, userId, userNumber));
+            return;
+        }
+        if (e.Args is [CameraSetup.UninstallArgument])
+        {
+            Shutdown(CameraSetup.Uninstall());
             return;
         }
         if (e.Args is ["--device-report", var report])
@@ -36,6 +55,12 @@ public partial class App : Application
         }
 
         if (e.Args.Contains("--camera-test")) { PublishTestPattern(); return; }
+        if (e.Args is ["--outputs-test", var output] && Guid.TryParse(output, out var extra) &&
+            OutputTab.IsOutputId(extra) && extra != OutputTab.FirstId)
+        {
+            PublishTestPattern(extra);
+            return;
+        }
         MainWindow = new MainWindow();
         MainWindow.Show();
     }
@@ -59,15 +84,19 @@ public partial class App : Application
         }
     }
 
-    private void PublishTestPattern()
+    private void PublishTestPattern(Guid? extra = null)
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         FrameOutput output;
         try { output = new FrameOutput(); }
         catch { Shutdown(2); return; }
+        FrameOutput? second = null;
+        try { if (extra != null) second = new FrameOutput(extra); }
+        catch { output.Dispose(); Shutdown(2); return; }
         var pixels = new byte[FrameOutput.Bytes];
         var renderer = new Renderer();
         var settings = new Settings { Avatar = new Framing() };
+        var cameraPixels = new byte[FrameOutput.Bytes];
         var start = Environment.TickCount64;
         var phase = -1;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
@@ -78,6 +107,7 @@ public partial class App : Application
             {
                 timer.Stop();
                 output.Dispose();
+                second?.Dispose();
                 Shutdown();
                 return;
             }
@@ -90,8 +120,19 @@ public partial class App : Application
                     PixelFormats.Bgr32, null, pixels, FrameOutput.Stride);
                 settings.Mode = next == 0 ? "Webcam" : "Avatar";
                 renderer.Draw(settings, image, Pose.Idle, false);
+                if (second != null)
+                {
+                    Buffer.BlockCopy(renderer.Pixels, 0, cameraPixels, 0, cameraPixels.Length);
+                    Array.Fill(pixels, next == 0 ? (byte)55 : (byte)115, 0, pixels.Length / 2);
+                    Array.Fill(pixels, next == 0 ? (byte)145 : (byte)210, pixels.Length / 2, pixels.Length / 2);
+                    image = BitmapSource.Create(FrameOutput.Width, FrameOutput.Height, 96, 96,
+                        PixelFormats.Bgr32, null, pixels, FrameOutput.Stride);
+                    renderer.Draw(settings, image, Pose.Idle, false);
+                }
             }
-            if (output.Send(renderer.Pixels, phase != next)) phase = next;
+            var firstSent = output.Send(second == null ? renderer.Pixels : cameraPixels, phase != next);
+            var secondSent = second?.Send(renderer.Pixels, phase != next) ?? true;
+            if (firstSent && secondSent) phase = next;
         };
         timer.Start();
     }

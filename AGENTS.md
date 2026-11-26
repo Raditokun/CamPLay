@@ -8,7 +8,7 @@ Build a simple desktop webcam manager with a PNGTuber mode for the owner's art s
 
 This file preserves the planning conversation for future coding chats. Read it before planning or changing the application. Treat confirmed requirements as the source of truth; distinguish them from proposals and unresolved decisions below. Later explicit user instructions take precedence, and this file should be updated when the user changes the requirements.
 
-The owner authorized implementation after the planning handoff. The first Windows build is available in `dist/Camplay`. See `README.md` for setup, build, and diagnostic commands.
+The owner authorized implementation after the planning handoff. The Windows build is available in `dist/Camplay`. Keep `README.md` short and focused on what Camplay does and how to use it. Keep build and diagnostic commands here.
 
 The current implementation uses .NET 10 WPF, native Media Foundation webcam capture, WASAPI microphone levels, and a DirectShow capture filter named **Camplay Virtual Camera**. It sends 1280 × 720 RGB at 30 fps. The output flattens transparency onto the selected background. Webcam opacity blends with that background, and OBS can key out the green or blue preset. These are first-version implementation decisions. The original open questions below provide planning context.
 
@@ -16,13 +16,20 @@ The first build was registered on the development Windows machine. OBS Studio 33
 
 ## Confirmed product requirements
 
-### Two mutually exclusive modes
+### Independent output tabs
+
+- Camplay can run multiple outputs at once. Each tab keeps its own mode, framing, inputs, artwork, and settings, and continues publishing while another tab is selected.
+- The first tab preserves the original setup and **Camplay Virtual Camera** identity. Each added tab registers a distinct Windows capture device such as **Camplay 2** or **Camplay 3**. Its persistent ID routes it to that tab's frames.
+- Users can rename the tabs. Keep the corresponding OBS device names and identities stable when tab labels change. Tab selection is an editing action and must not interrupt the other feeds.
+- Register new cameras for the current Windows user without administrator approval. Preserve older system-wide registrations and their OBS identities. Removing or repairing an older system-wide entry may require administrator approval. Run OBS normally to use cameras registered for the current user.
+
+### Two mutually exclusive modes per tab
 
 - **Webcam mode:** show the user's physical webcam with appearance adjustments.
-- **Avatar mode:** show the user's artwork, switching images in response to microphone volume.
-- The user switches between these modes; a simultaneous webcam-and-avatar composition is outside the agreed first-version scope.
+- **Avatar mode:** show the user's artwork, switching images in response to microphone volume and configured keyboard or mouse bindings.
+- One tab shows either mode. Separate tabs may publish webcam and avatar concurrently as separate OBS sources.
 - Each mode has its own size and position. Switching away and back must preserve that mode's framing during use.
-- Both modes feed the same application output, so changing modes does not require changing the source in OBS.
+- Both modes within a tab feed its own output, so changing its mode does not require changing that source in OBS.
 
 ### Webcam mode
 
@@ -45,16 +52,20 @@ The first build was registered on the development Windows machine. OBS Studio 33
 
 - The user chooses which drawing belongs to each condition; do not infer an image's meaning from its filename or appearance.
 - Use microphone volume to drive these states. Speech recognition, word recognition, facial tracking, and lip tracking are not required.
-- The initial three images are a starting use case, not a reason to scatter fixed image paths through the code.
+- Keep Idle, Talking, and Loud as starter entries, preserving saved images and thresholds. Let users add, edit, test, and remove custom artwork without touching the original image files.
+- Use **Edit** for both starter and custom artwork. Let users change the display name and image without renaming the file. Idle stays the fallback. Talking and Loud thresholds can be edited in their dialogs.
+- Each custom image can use an adjustable microphone threshold in dBFS, a keyboard key or shortcut, or a mouse button. The highest reached mic threshold wins, with a short hold before falling back to a lower threshold or Idle.
+- Keyboard and mouse bindings work while Camplay is in the background. By default the image is visible while the input is held. **Stay on until pressed again** enables toggle behavior instead.
+- An active held pose takes priority over a toggled pose, followed by the current mic pose. The newest overlapping hold wins and releases back to an earlier hold or toggle. A new toggle replaces the old one. Camplay observes configured input locally and leaves it available to the active app.
 - Make sensitivity and state switching understandable and easy to configure.
 
 ### OBS integration: virtual camera is required
 
 The required user workflow is:
 
-1. Open the application and configure the webcam or avatar.
+1. Open the application and configure the webcam or avatar in a tab. Add another tab to configure a separate camera feed.
 2. In OBS Studio, add a **Video Capture Device** source.
-3. Open that source's **Device** dropdown and choose this application's virtual camera.
+3. Open that source's **Device** dropdown and choose the camera named for the desired output. Add another **Video Capture Device** source to use a second tab at the same time.
 4. See the application's selected mode, appearance, and framing in OBS.
 5. Switch modes in the application while continuing to use the same OBS device/source.
 
@@ -73,7 +84,6 @@ These are implementation proposals, not additional user-approved scope. Prefer s
 - Preserve source image proportions and support aligning differently sized drawings so state changes do not unexpectedly shift the character.
 - A common output canvas, with independent framing settings for each mode.
 - Save useful configuration between launches. The settings format, storage location, and exact persistence behavior remain to be designed.
-- Keyboard shortcuts and additional custom image triggers are optional extensions, not requirements for the first working version.
 
 ## Unresolved decisions and feasibility checks
 
@@ -123,16 +133,25 @@ Use these as outcome checks, not a claim that any checks have already passed.
 - [ ] Supported appearance controls affect both the preview and outgoing video; opacity behavior is explicitly defined and checked in OBS.
 - [ ] The user can assign their three drawings to idle, talking, and loud conditions.
 - [ ] Live microphone input selects the expected artwork at adjustable thresholds, with loud taking priority over normal speech.
+- [ ] Users can add images with their own mic thresholds, held mouse buttons, and toggled keyboard shortcuts. Releasing a held button restores the active toggle or current mic pose.
 - [ ] State changes are stable around thresholds and short pauses.
 - [ ] Webcam and avatar have independent size and position, preserved when switching modes.
 - [ ] The installed/configured virtual camera appears in OBS under **Video Capture Device → Device**.
 - [ ] Selecting it displays the application's rendered output.
 - [ ] Switching modes updates that same OBS source without requiring a source/device change.
+- [ ] OBS opens two Camplay devices at once and receives distinct frames. Selecting or renaming one tab keeps both feeds going with the same device identities.
 - [ ] Both modes render correctly within the chosen shared output format, without accidental stretching or unexplained clipping.
 - [ ] Missing assets, device loss, and output failures produce useful errors and predictable output behavior.
 - [ ] Setup documentation explains any required installation, registration, permissions, and removal steps.
 
 Use focused automated tests for meaningful state/processing logic and actual device/OBS checks for integration. Mocks alone cannot establish virtual camera compatibility. Report any hardware or manual verification that remains outstanding.
+
+## Build and diagnostics
+
+- Build on Windows with the .NET 10 SDK, Visual Studio 2022 or newer with Desktop development with C++, and CMake. Run `powershell -ExecutionPolicy Bypass -File .\Build.ps1` to package the app in `dist\Camplay`.
+- Run `dotnet run --project tools/ArtworkChecks` for artwork triggers, settings compatibility, and tab identity. Run `tools\Test-PortableCamplay.ps1` after packaging to verify device discovery from a standalone copy of the executable.
+- With Camplay closed, run `.build\native\Release\CameraProbe.exe .build\native\Release\CamplayCamera.dll` to test the filter directly. Use `--registered` in place of the DLL path to test the installed camera. To test the packaged producer, run `Camplay.exe --camera-test` and immediately run the probe with `--external --registered`.
+- Close OBS before unregistering cameras with `dist\Camplay\Remove-VirtualCamera.cmd`. Older system-wide camera registrations may require administrator approval.
 
 ## gstack browsing instructions
 

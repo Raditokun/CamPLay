@@ -48,7 +48,13 @@ struct CameraDevices {
     }
 };
 
-bool isCamplay(LPCWSTR name) { return name && wcscmp(name, L"Camplay Virtual Camera") == 0; }
+bool isCamplay(LPCWSTR name) {
+    if (!name) return false;
+    if (wcscmp(name, L"Camplay Virtual Camera") == 0) return true;
+    if (wcsncmp(name, L"Camplay ", 8) != 0 || !name[8]) return false;
+    for (auto p = name + 8; *p; ++p) if (*p < L'0' || *p > L'9') return false;
+    return true;
+}
 
 class Camera {
     Apartment apartment_;

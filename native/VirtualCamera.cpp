@@ -123,15 +123,16 @@ private:
 
 class FrameReader {
 public:
+    explicit FrameReader(REFGUID id) : names_(id) {}
     ~FrameReader() {
         if (frame_) UnmapViewOfFile(frame_);
         if (mapping_) CloseHandle(mapping_);
         if (lock_) CloseHandle(lock_);
     }
     bool copy(BYTE* output) {
-        if (!mapping_) mapping_ = OpenFileMappingW(FILE_MAP_READ, FALSE, mapName);
+        if (!mapping_) mapping_ = OpenFileMappingW(FILE_MAP_READ, FALSE, names_.map);
         if (mapping_ && !frame_) frame_ = static_cast<Frame*>(MapViewOfFile(mapping_, FILE_MAP_READ, 0, 0, sizeof(Frame)));
-        if (!lock_) lock_ = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, lockName);
+        if (!lock_) lock_ = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, names_.lock);
         if (!frame_ || !lock_) return false;
         const DWORD result = WaitForSingleObject(lock_, 4);
         if (result != WAIT_OBJECT_0 && result != WAIT_ABANDONED) return false;
@@ -144,6 +145,7 @@ public:
         return fresh;
     }
 private:
+    FrameNames names_;
     HANDLE mapping_{};
     HANDLE lock_{};
     Frame* frame_{};
@@ -239,7 +241,7 @@ private:
 
 class Filter final : public IBaseFilter {
 public:
-    Filter() : pin_(*this) { ++objects; }
+    explicit Filter(REFGUID id) : id_(id), pin_(*this) { ++objects; }
     ~Filter() { Stop(); --objects; }
     STDMETHODIMP QueryInterface(REFIID id, void** out) override {
         if (!out) return E_POINTER;
@@ -251,7 +253,7 @@ public:
     }
     STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
     STDMETHODIMP_(ULONG) Release() override { const auto n = --refs_; if (!n) delete this; return n; }
-    STDMETHODIMP GetClassID(CLSID* id) override { if (!id) return E_POINTER; *id = cameraId; return S_OK; }
+    STDMETHODIMP GetClassID(CLSID* id) override { if (!id) return E_POINTER; *id = id_; return S_OK; }
     STDMETHODIMP Stop() override {
         std::lock_guard guard(control_);
         state_ = State_Stopped;
@@ -328,7 +330,7 @@ private:
     }
     void stream(std::stop_token stop, REFERENCE_TIME start, IReferenceClock* clock) {
         const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        FrameReader reader;
+        FrameReader reader(id_);
         auto next = std::chrono::steady_clock::now();
         REFERENCE_TIME position = 0;
         if (clock) {
@@ -367,6 +369,7 @@ private:
         if (SUCCEEDED(com)) CoUninitialize();
     }
     std::atomic<ULONG> refs_{1};
+    const GUID id_;
     Pin pin_;
     ComPtr<IReferenceClock> clock_;
     IFilterGraph* graph_{}; // Graph owns the filter.
@@ -456,7 +459,7 @@ STDMETHODIMP Pin::Disconnect() {
 
 class Factory final : public IClassFactory {
 public:
-    Factory() { ++objects; }
+    explicit Factory(REFGUID id) : id_(id) { ++objects; }
     ~Factory() { --objects; }
     STDMETHODIMP QueryInterface(REFIID id, void** out) override {
         if (!out) return E_POINTER;
@@ -472,7 +475,7 @@ public:
         if (!out) return E_POINTER;
         *out = nullptr;
         if (outer) return CLASS_E_NOAGGREGATION;
-        auto filter = new (std::nothrow) Filter;
+        auto filter = new (std::nothrow) Filter(id_);
         if (!filter) return E_OUTOFMEMORY;
         const auto hr = filter->QueryInterface(id, out);
         filter->Release();
@@ -481,13 +484,14 @@ public:
     STDMETHODIMP LockServer(BOOL lock) override { if (lock) ++objects; else --objects; return S_OK; }
 private:
     std::atomic<ULONG> refs_{1};
+    const GUID id_;
 };
 
-HRESULT registerCategory(bool install) {
+HRESULT registerCategory(REFGUID id, LPCWSTR name) {
     ComPtr<IFilterMapper2> mapper;
     const auto hr = CoCreateInstance(CLSID_FilterMapper2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mapper));
     if (FAILED(hr)) return hr;
-    if (!install) return mapper->UnregisterFilter(&CLSID_VideoInputDeviceCategory, nullptr, cameraId);
+    if (!name) return mapper->UnregisterFilter(&CLSID_VideoInputDeviceCategory, nullptr, id);
     const REGPINTYPES types{&MEDIATYPE_Video, &MEDIASUBTYPE_RGB32};
     const REGFILTERPINS2 pins{REG_PINFLAG_B_OUTPUT, 1, 1, &types, 0, nullptr, &PIN_CATEGORY_CAPTURE};
     REGFILTER2 filter{};
@@ -495,7 +499,7 @@ HRESULT registerCategory(bool install) {
     filter.dwMerit = MERIT_DO_NOT_USE;
     filter.cPins2 = 1;
     filter.rgPins2 = &pins;
-    return mapper->RegisterFilter(cameraId, cameraName, nullptr, &CLSID_VideoInputDeviceCategory, nullptr, &filter);
+    return mapper->RegisterFilter(id, name, nullptr, &CLSID_VideoInputDeviceCategory, nullptr, &filter);
 }
 
 HRESULT setText(const wchar_t* key, const wchar_t* name, const wchar_t* value) {
@@ -503,8 +507,12 @@ HRESULT setText(const wchar_t* key, const wchar_t* name, const wchar_t* value) {
         static_cast<DWORD>((wcslen(value) + 1) * sizeof(wchar_t))));
 }
 
-constexpr wchar_t classKey[] = L"CLSID\\{F4A87AA9-065F-49EA-A557-EA0BAE358344}";
-constexpr wchar_t serverKey[] = L"CLSID\\{F4A87AA9-065F-49EA-A557-EA0BAE358344}\\InprocServer32";
+void classKeys(REFGUID id, wchar_t (&key)[80], wchar_t (&server)[100]) {
+    wchar_t guid[39]{};
+    StringFromGUID2(id, guid, ARRAYSIZE(guid));
+    swprintf_s(key, L"CLSID\\%s", guid);
+    swprintf_s(server, L"%s\\InprocServer32", key);
+}
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
@@ -517,37 +525,46 @@ STDAPI DllCanUnloadNow() { return objects == 0 ? S_OK : S_FALSE; }
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID id, void** out) {
     if (!out) return E_POINTER;
     *out = nullptr;
-    if (clsid != cameraId) return CLASS_E_CLASSNOTAVAILABLE;
-    auto factory = new (std::nothrow) Factory;
+    if (!isOutputId(clsid)) return CLASS_E_CLASSNOTAVAILABLE;
+    auto factory = new (std::nothrow) Factory(clsid);
     if (!factory) return E_OUTOFMEMORY;
     const auto hr = factory->QueryInterface(id, out);
     factory->Release();
     return hr;
 }
 
-STDAPI DllRegisterServer() {
+STDAPI CamplayRegisterOutput(const GUID* id, LPCWSTR name) {
+    if (!id || !isOutputId(*id) || !name || !*name || wcslen(name) >= 128) return E_INVALIDARG;
     wchar_t path[32768];
     const auto length = GetModuleFileNameW(module, path, ARRAYSIZE(path));
     if (!length || length >= ARRAYSIZE(path)) return HRESULT_FROM_WIN32(GetLastError());
-    auto hr = setText(classKey, nullptr, cameraName);
-    if (SUCCEEDED(hr)) hr = setText(serverKey, nullptr, path);
+    wchar_t classKey[80], serverKey[100];
+    classKeys(*id, classKey, serverKey);
+    const auto previous = RegGetValueW(HKEY_CLASSES_ROOT, serverKey, nullptr, RRF_RT_REG_SZ, nullptr, nullptr, nullptr);
+    auto hr = setText(classKey, nullptr, name);
     if (SUCCEEDED(hr)) hr = setText(serverKey, L"ThreadingModel", L"Both");
     if (SUCCEEDED(hr)) {
         const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        hr = (SUCCEEDED(com) || com == RPC_E_CHANGED_MODE) ? registerCategory(true) : com;
+        hr = (SUCCEEDED(com) || com == RPC_E_CHANGED_MODE) ? registerCategory(*id, name) : com;
         if (SUCCEEDED(com)) CoUninitialize();
     }
-    if (FAILED(hr)) RegDeleteTreeW(HKEY_CLASSES_ROOT, classKey);
+    if (SUCCEEDED(hr)) hr = setText(serverKey, nullptr, path);
+    if (FAILED(hr) && previous != ERROR_SUCCESS) RegDeleteTreeW(HKEY_CLASSES_ROOT, classKey);
     return hr;
 }
 
-STDAPI DllUnregisterServer() {
+STDAPI CamplayUnregisterOutput(const GUID* id) {
+    if (!id || !isOutputId(*id)) return E_INVALIDARG;
     const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(com) && com != RPC_E_CHANGED_MODE) return com;
-    const auto hr = registerCategory(false);
+    const auto hr = registerCategory(*id, nullptr);
     if (SUCCEEDED(com)) CoUninitialize();
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return hr;
+    wchar_t classKey[80], serverKey[100];
+    classKeys(*id, classKey, serverKey);
     const auto result = RegDeleteTreeW(HKEY_CLASSES_ROOT, classKey);
-    if (result == ERROR_FILE_NOT_FOUND) return S_OK;
-    if (result != ERROR_SUCCESS) return HRESULT_FROM_WIN32(result);
-    return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? S_OK : hr;
+    return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND ? S_OK : HRESULT_FROM_WIN32(result);
 }
+
+STDAPI DllRegisterServer() { return CamplayRegisterOutput(&cameraId, cameraName); }
+STDAPI DllUnregisterServer() { return CamplayUnregisterOutput(&cameraId); }

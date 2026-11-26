@@ -1,24 +1,33 @@
 namespace Camplay;
 
 internal enum Pose { Idle, Talking, Loud }
+internal readonly record struct VoiceArtwork(int Index, double Threshold);
 
 internal sealed class VoiceGate
 {
-    private long lastTalk;
-    private long lastLoud;
+    private VoiceArtwork[] rules = [];
+    private long[] lastReached = [];
 
-    public void Reset() => lastTalk = lastLoud = long.MinValue / 2;
-
-    public VoiceGate() => Reset();
-
-    public Pose Update(double db, long now, double talk, double loud, int releaseMs)
+    public void Configure(IEnumerable<VoiceArtwork> items)
     {
-        const double hysteresis = 3;
-        var wasTalking = now - lastTalk <= releaseMs;
-        var wasLoud = now - lastLoud <= releaseMs;
-        if (db >= talk - (wasTalking ? hysteresis : 0)) lastTalk = now;
-        if (db >= loud - (wasLoud ? hysteresis : 0)) lastLoud = now;
-        if (now - lastLoud <= releaseMs) return Pose.Loud;
-        return now - lastTalk <= releaseMs ? Pose.Talking : Pose.Idle;
+        // The caller supplies the preferred order for equal thresholds.
+        rules = items.OrderByDescending(rule => rule.Threshold).ToArray();
+        lastReached = new long[rules.Length];
+        Reset();
+    }
+
+    public void Reset() => Array.Fill(lastReached, long.MinValue / 2);
+
+    public int Update(double db, long now, int releaseMs)
+    {
+        const int idle = (int)Pose.Idle;
+        var active = idle;
+        for (var i = 0; i < rules.Length; i++)
+        {
+            var alreadyActive = now - lastReached[i] <= releaseMs;
+            if (db >= rules[i].Threshold - (alreadyActive ? 3 : 0)) lastReached[i] = now;
+            if (active == idle && now - lastReached[i] <= releaseMs) active = rules[i].Index;
+        }
+        return active;
     }
 }
