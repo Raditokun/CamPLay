@@ -1,25 +1,57 @@
 using System.Runtime.InteropServices;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace Camplay;
 
 internal sealed record Device(string Id, string Name);
-internal sealed record InputSample(BitmapSource? Image, double Db, long Tick, string Status);
+internal readonly record struct InputSample(BitmapSource? Image, double Db, long Tick, string Status, long Frame = 0);
 
 internal sealed class InputSession(bool camera) : IDisposable
 {
     private static readonly InputSample Stopped = new(null, -90, 0, "");
     private CancellationTokenSource? cancel;
     private Task worker = Task.CompletedTask;
+    private readonly object sync = new();
     private InputSample sample = Stopped;
-    public InputSample Sample => Volatile.Read(ref sample);
+    private byte[]? latestPixels;
+    private int width;
+    private int height;
+    private long frame;
+    private long displayedFrame;
+    private WriteableBitmap? cameraImage;
+
+    // Only the UI thread uses the bitmap. Capture writes the other buffer
+    // while the UI copies the latest complete frame into this shared bitmap.
+    public InputSample Sample
+    {
+        get
+        {
+            lock (sync)
+            {
+                if (sample.Frame == 0 || latestPixels == null) return sample;
+                if (displayedFrame != sample.Frame)
+                {
+                    cameraImage ??= new(width, height, 96, 96, PixelFormats.Bgr32, null);
+                    cameraImage.WritePixels(new Int32Rect(0, 0, width, height), latestPixels, width * 4, 0);
+                    displayedFrame = sample.Frame;
+                }
+                return sample with { Image = cameraImage };
+            }
+        }
+    }
 
     public void Start(string? id)
     {
         var previous = cancel;
         previous?.Cancel();
-        lock (this) Volatile.Write(ref sample, id == null ? Stopped : Stopped with { Status = "Connecting…" });
+        lock (sync)
+        {
+            sample = id == null ? Stopped : Stopped with { Status = "Connecting…" };
+            latestPixels = null;
+            cameraImage = null;
+        }
         var previousWorker = worker;
         cancel = id == null ? null : new CancellationTokenSource();
         var token = cancel?.Token ?? new CancellationToken(canceled: true);
@@ -35,8 +67,8 @@ internal sealed class InputSession(bool camera) : IDisposable
 
     private void Publish(CancellationToken token, InputSample value)
     {
-        lock (this)
-            if (!token.IsCancellationRequested) Volatile.Write(ref sample, value);
+        lock (sync)
+            if (!token.IsCancellationRequested) sample = value;
     }
 
     private void Run(string id, CancellationToken token)
@@ -46,16 +78,24 @@ internal sealed class InputSession(bool camera) : IDisposable
         {
             if (camera)
             {
-                Check(OpenCamera(id, out handle, out var width, out var height));
-                var pixels = new byte[checked(width * height * 4)];
+                Check(OpenCamera(id, out handle, out var w, out var h));
+                var pixels = new byte[checked(w * h * 4)];
+                var spare = new byte[pixels.Length];
                 while (!token.IsCancellationRequested)
                 {
                     var hr = ReadCamera(handle, pixels, pixels.Length);
                     Check(hr);
                     if (hr != 0) { token.WaitHandle.WaitOne(10); continue; }
-                    var image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgr32, null, pixels, width * 4);
-                    image.Freeze();
-                    Publish(token, new(image, -90, Environment.TickCount64, "Camera live"));
+                    lock (sync)
+                    {
+                        if (token.IsCancellationRequested) break;
+                        var written = pixels;
+                        pixels = latestPixels ?? spare;
+                        latestPixels = written;
+                        width = w;
+                        height = h;
+                        sample = new(null, -90, Environment.TickCount64, "Camera live", ++frame);
+                    }
                 }
             }
             else
@@ -73,7 +113,15 @@ internal sealed class InputSession(bool camera) : IDisposable
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
             var kind = camera ? "Camera" : "Microphone";
-            Publish(token, Stopped with { Status = $"{kind} unavailable (0x{ex.HResult:X8}). Check the device and Windows permissions, then refresh." });
+            lock (sync)
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    latestPixels = null;
+                    cameraImage = null;
+                    sample = Stopped with { Status = $"{kind} unavailable (0x{ex.HResult:X8}). Check the device and Windows permissions, then refresh." };
+                }
+            }
         }
         finally
         {

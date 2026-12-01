@@ -1,5 +1,4 @@
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -12,6 +11,9 @@ namespace Camplay;
 public partial class OutputPanel : UserControl, IDisposable
 {
     private static readonly InputSample NoInput = new(null, -90, 0, "");
+    private static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(30);
+    private static readonly TimeSpan EditorInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromMilliseconds(250);
     private readonly MainWindow host;
     private readonly Settings settings;
     internal OutputTab Tab { get; }
@@ -26,9 +28,11 @@ public partial class OutputPanel : UserControl, IDisposable
     private readonly Button[] editButtons = new Button[StarterCount];
     private readonly Button[] testButtons = new Button[StarterCount];
     private readonly Button[] clearButtons = new Button[StarterCount];
-    private readonly DispatcherTimer videoTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(30) };
+    private readonly DispatcherTimer videoTimer = new(DispatcherPriority.Background) { Interval = FrameInterval };
     private FrameOutput? output;
+    private WriteableBitmap? previewBitmap;
     private BitmapSource? previousImage;
+    private long previousCameraFrame;
     private Pose previousPose;
     private int? testArtwork;
     private bool demo;
@@ -36,11 +40,18 @@ public partial class OutputPanel : UserControl, IDisposable
     private bool pendingFrame = true;
     private bool ready;
     private bool refreshing;
+    private bool artworkLoaded;
     private bool disposed;
+    private bool editorVisible;
     private string? cameraListError;
     private string? micListError;
     private string? outputError;
     private long lastSend;
+    private long lastEditorUpdate;
+    private double? editorLevel;
+    private int? editorArtwork;
+    private bool editorDemo;
+    private bool editorTesting;
 
     internal OutputPanel(MainWindow host, OutputTab tab)
     {
@@ -65,11 +76,7 @@ public partial class OutputPanel : UserControl, IDisposable
         BackgroundChoice.ItemsSource = new[] { "Black", "Green screen", "Blue screen", "Slate" };
         BackgroundChoice.SelectedItem = settings.Background;
         if (BackgroundChoice.SelectedIndex < 0) BackgroundChoice.SelectedIndex = 0;
-        Preview.Source = renderer.Preview;
         BuildArtworkRows();
-        for (var i = 0; i < artwork.Length; i++) SetStarterImage(i, settings.Images[i], ArtworkImage.Read(settings.Images[i]));
-        customArtwork.AddRange(settings.CustomArtwork.Select(rule => ArtworkImage.Read(rule.ImagePath)));
-        BuildCustomArtworkRows();
         SliderRow(WebcamSliders, "Opacity", 0, 100, settings.Opacity, "%", value => settings.Opacity = value);
         SliderRow(WebcamSliders, "Brightness", -60, 60, settings.Brightness, "%", value => settings.Brightness = value);
         SliderRow(WebcamSliders, "Contrast", 25, 200, settings.Contrast, "%", value => settings.Contrast = value);
@@ -167,7 +174,7 @@ public partial class OutputPanel : UserControl, IDisposable
     {
         settings.Images[index] = path;
         artwork[index] = image;
-        thumbnails[index].Source = image;
+        thumbnails[index].Source = ArtworkImage.Thumbnail(image);
         artworkLabels[index].Text = path == null ? "No image" : image == null ? "Unavailable · edit to browse" : Path.GetFileName(path);
         artworkLabels[index].ToolTip = path;
     }
@@ -203,7 +210,7 @@ public partial class OutputPanel : UserControl, IDisposable
         testArtwork = null;
         RefreshArtworkTriggers();
         UpdateArtworkActions();
-        dirty = true;
+        InvalidateVideo();
     }
 
     private void BuildVoiceSliders()
@@ -265,6 +272,7 @@ public partial class OutputPanel : UserControl, IDisposable
     {
         if (!ready) return;
         settings.Mode = ((RadioButton)sender).Tag.ToString()!;
+        if (!IsWebcam) renderer.ReleaseCamera();
         ApplyMode();
         StartInputs();
         Changed();
@@ -278,9 +286,25 @@ public partial class OutputPanel : UserControl, IDisposable
         ModeTitle.Text = IsWebcam ? "Webcam" : "Avatar";
         BuildFramingSliders();
         testArtwork = null;
+        if (IsWebcam && artworkLoaded)
+        {
+            Array.Clear(artwork);
+            foreach (var thumbnail in thumbnails) thumbnail.Source = null;
+            customArtwork.Clear();
+            customTestButtons.Clear();
+            CustomArtworkRows.Children.Clear();
+            artworkLoaded = false;
+        }
+        else if (!IsWebcam && !artworkLoaded)
+        {
+            for (var i = 0; i < artwork.Length; i++) SetStarterImage(i, settings.Images[i], ArtworkImage.Read(settings.Images[i]));
+            customArtwork.AddRange(settings.CustomArtwork.Select(rule => ArtworkImage.Read(rule.ImagePath)));
+            BuildCustomArtworkRows();
+            artworkLoaded = true;
+        }
         UpdateArtworkActions();
         RefreshArtworkTriggers();
-        dirty = true;
+        InvalidateVideo();
     }
 
     private void BackgroundChanged(object sender, SelectionChangedEventArgs e)
@@ -306,14 +330,19 @@ public partial class OutputPanel : UserControl, IDisposable
         if (refreshing) return;
         refreshing = true;
         Notice.Text = "Checking devices…";
-        var cameras = Task.Run(() => ReadDevices(true));
-        var mics = Task.Run(() => ReadDevices(false));
-        var (cameraDevices, cError) = await cameras;
-        var (micDevices, mError) = await mics;
+        var (cameras, mics) = host.Inputs.ListDevices(reconnect);
+        var (listedCameras, cError) = await cameras;
+        var (listedMics, mError) = await mics;
         if (disposed) return;
+        var cameraDevices = new List<Device>(listedCameras);
+        var micDevices = new List<Device>(listedMics);
         cameraListError = cError ?? (cameraDevices.Count == 0 ? "No cameras found. Connect one and refresh devices." : null);
         micListError = mError ?? (micDevices.Count == 0 ? "No recording devices found. Connect a microphone and refresh devices." : null);
-        if (settings.CameraId == null) settings.CameraId = cameraDevices.FirstOrDefault()?.Id;
+        if (settings.CameraId == null && cameraDevices.FirstOrDefault() is { } firstCamera)
+        {
+            settings.CameraId = firstCamera.Id;
+            host.ScheduleSave();
+        }
         if (settings.CameraId is { } id && !cameraDevices.Any(d => d.Id == id)) cameraDevices.Add(new(id, "Saved camera (unavailable)"));
         micDevices.Insert(0, new("", "Windows default microphone"));
         if (!micDevices.Any(d => d.Id == settings.MicId)) micDevices.Add(new(settings.MicId, "Saved microphone (unavailable)"));
@@ -329,21 +358,20 @@ public partial class OutputPanel : UserControl, IDisposable
         Notice.Text = OutputWorkspace.LoadError ?? "";
     }
 
-    private static (List<Device>, string?) ReadDevices(bool isCamera)
-    {
-        try { return (InputSession.List(isCamera), null); }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
-        { return ([], "Camplay’s device component could not load. Open the latest Camplay.exe and try again."); }
-        catch (COMException ex)
-        { return ([], $"Could not list {(isCamera ? "cameras" : "microphones")} (0x{ex.HResult:X8})."); }
-    }
-
     private void StartInputs(bool reconnect = false)
     {
         if (refreshing) return;
         SetInput(ref camera, true, IsWebcam ? settings.CameraId : null, reconnect);
-        SetInput(ref microphone, false, IsWebcam ? null : settings.MicId, reconnect);
+        SyncMicrophone(reconnect);
         gate.Reset();
+        InvalidateVideo();
+    }
+
+    private void SyncMicrophone(bool reconnect = false)
+    {
+        if (!ready || refreshing || disposed) return;
+        var id = !IsWebcam && (editorVisible || gate.HasRules) ? settings.MicId : null;
+        SetInput(ref microphone, false, id, reconnect);
     }
 
     private void SetInput(ref SharedInputs.Lease? input, bool isCamera, string? id, bool reconnect)
@@ -360,31 +388,33 @@ public partial class OutputPanel : UserControl, IDisposable
     private void UpdateVideo()
     {
         var now = Environment.TickCount64;
-        var webcam = camera?.Sample ?? NoInput;
-        var mic = microphone?.Sample ?? NoInput;
+        var webcam = IsWebcam ? camera?.Sample ?? NoInput : NoInput;
+        var mic = IsWebcam ? NoInput : microphone?.Sample ?? NoInput;
         var micLive = mic.Tick != 0 && now - mic.Tick < 550;
         var db = micLive ? mic.Db : -90;
-        var activeVoice = gate.Update(db, now, settings.HoldMs);
-        var activeManual = !IsWebcam && !demo && !editingArtwork && hasManualArtwork ? manual.Active(ArtworkInput.Modifiers()) : null;
+        var activeVoice = !IsWebcam && gate.HasRules ? gate.Update(db, now, settings.HoldMs) : (int)Pose.Idle;
+        var activeManual = WantsArtworkInput ? manual.Active(ArtworkInput.Modifiers()) : null;
         var artworkId = testArtwork ?? activeManual ?? activeVoice;
         var pose = artworkId < StarterCount ? (Pose)artworkId : Pose.Idle;
         var image = IsWebcam
             ? (now - webcam.Tick < 900 ? webcam.Image : null)
             : demo ? null : artworkId < StarterCount ? artwork[artworkId] : customArtwork[artworkId - StarterCount];
 
-        if (dirty || image != previousImage || (!IsWebcam && pose != previousPose))
+        if (dirty || image != previousImage || (IsWebcam ? webcam.Frame != previousCameraFrame : demo && pose != previousPose))
         {
             renderer.Draw(settings, image, pose, demo);
             previousImage = image;
+            previousCameraFrame = webcam.Frame;
             previousPose = pose;
+            if (editorVisible) Preview.Source = renderer.UpdatePreview(ref previewBitmap);
             pendingFrame = true;
             dirty = false;
         }
-        if (output != null)
+        if (output != null && (pendingFrame || now - lastSend >= (long)HeartbeatInterval.TotalMilliseconds))
         {
             try
             {
-                if (output.Send(renderer.Pixels, pendingFrame))
+                if (output.Send(renderer, pendingFrame))
                 {
                     if (outputError != null) { outputError = null; UpdateRegistration(); }
                     pendingFrame = false;
@@ -405,12 +435,55 @@ public partial class OutputPanel : UserControl, IDisposable
             }
         }
 
-        CameraStatus.Text = cameraListError ?? (webcam.Tick > 0 && image == null ? "Camera stopped sending frames. Refresh to reconnect." : webcam.Status);
-        MicStatus.Text = micListError ?? (mic.Tick > 0 && !micLive ? "Microphone stopped sending levels. Refresh to reconnect." : mic.Status);
-        Level.Value = db;
-        LevelText.Text = micLive ? $"{db:0} dBFS" : "—";
-        var poseName = artworkId < StarterCount ? (demo ? pose.ToString() : settings.StarterName(artworkId)) : settings.CustomArtwork[artworkId - StarterCount].Name;
-        PoseHint.Text = testArtwork != null ? $"Testing {poseName} · select Live to resume" : $"Current pose · {poseName}";
+        if (editorVisible && now - lastEditorUpdate >= (long)EditorInterval.TotalMilliseconds)
+        {
+            lastEditorUpdate = now;
+            UpdateEditor(webcam, mic, micLive, db, artworkId, pose, image);
+        }
+
+        var needsFrames = camera != null || (!IsWebcam && gate.HasRules && microphone != null) ||
+            WantsArtworkInput || (output != null && pendingFrame);
+        var interval = needsFrames ? FrameInterval : editorVisible ? EditorInterval : HeartbeatInterval;
+        if (videoTimer.Interval != interval) videoTimer.Interval = interval;
+    }
+
+    internal void SetEditorVisible(bool visible)
+    {
+        if (editorVisible == visible) return;
+        editorVisible = visible;
+        Preview.Source = visible ? renderer.UpdatePreview(ref previewBitmap) : null;
+        if (!visible) previewBitmap = null;
+        SyncMicrophone();
+        if (!visible) return;
+        lastEditorUpdate = -1000;
+        editorArtwork = null;
+        videoTimer.Interval = FrameInterval;
+    }
+
+    private void UpdateEditor(InputSample webcam, InputSample mic, bool micLive, double db, int artworkId, Pose pose, BitmapSource? image)
+    {
+        if (IsWebcam)
+            CameraStatus.Text = cameraListError ?? (webcam.Tick > 0 && image == null ? "Camera stopped sending frames. Refresh to reconnect." : webcam.Status);
+        else
+        {
+            MicStatus.Text = micListError ?? (mic.Tick > 0 && !micLive ? "Microphone stopped sending levels. Refresh to reconnect." : mic.Status);
+            Level.Value = db;
+            double? level = micLive ? Math.Round(db, MidpointRounding.AwayFromZero) : null;
+            if (LevelText.Text.Length == 0 || editorLevel != level)
+            {
+                editorLevel = level;
+                LevelText.Text = level is double value ? $"{value:0} dBFS" : "—";
+            }
+            var testing = testArtwork != null;
+            if (editorArtwork != artworkId || editorDemo != demo || editorTesting != testing)
+            {
+                editorArtwork = artworkId;
+                editorDemo = demo;
+                editorTesting = testing;
+                var poseName = artworkId < StarterCount ? (demo ? pose.ToString() : settings.StarterName(artworkId)) : settings.CustomArtwork[artworkId - StarterCount].Name;
+                PoseHint.Text = testing ? $"Testing {poseName} · select Live to resume" : $"Current pose · {poseName}";
+            }
+        }
         EmptyPanel.Visibility = image == null && (IsWebcam || !demo) ? Visibility.Visible : Visibility.Collapsed;
         EmptyMessage.Text = IsWebcam
             ? settings.CameraId == null ? "Connect a webcam, then refresh devices." : "Waiting for a camera frame."
@@ -437,14 +510,24 @@ public partial class OutputPanel : UserControl, IDisposable
 
     private void Changed()
     {
-        dirty = true;
+        InvalidateVideo();
         if (ready) host.ScheduleSave();
+    }
+
+    private void InvalidateVideo()
+    {
+        dirty = true;
+        editorArtwork = null;
+        lastEditorUpdate = -1000;
+        if (videoTimer.Interval != FrameInterval) videoTimer.Interval = FrameInterval;
     }
 
     public void Dispose()
     {
         disposed = true;
         videoTimer.Stop();
+        Preview.Source = null;
+        previewBitmap = null;
         camera?.Dispose();
         microphone?.Dispose();
         output?.Dispose();

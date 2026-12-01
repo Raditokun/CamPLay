@@ -26,7 +26,7 @@ internal sealed class FrameOutput : IDisposable
         catch { gate.Dispose(); throw; }
     }
 
-    public bool Send(byte[] pixels, bool changed)
+    public unsafe bool Send(Renderer renderer, bool changed)
     {
         var abandoned = false;
         try { if (!gate.WaitOne(4)) return false; }
@@ -36,7 +36,11 @@ internal sealed class FrameOutput : IDisposable
             if (changed || abandoned)
             {
                 view.Write(0, 0L);
-                view.WriteArray(16, pixels, 0, Bytes);
+                byte* address = null;
+                var handle = view.SafeMemoryMappedViewHandle;
+                handle.AcquirePointer(ref address);
+                try { renderer.CopyPixels((IntPtr)(address + view.PointerOffset + 16)); }
+                finally { handle.ReleasePointer(); }
                 view.Write(0, Signature);
             }
             view.Write(8, Environment.TickCount64);

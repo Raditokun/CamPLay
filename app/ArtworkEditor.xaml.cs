@@ -107,7 +107,7 @@ public partial class ArtworkEditor : Window
     {
         path = imagePath;
         Artwork = image;
-        Thumbnail.Source = image;
+        Thumbnail.Source = ArtworkImage.Thumbnail(image);
         ImageName.Text = image == null ? "Image unavailable. Browse again." : Path.GetFileName(imagePath);
         ImageName.ToolTip = imagePath;
     }

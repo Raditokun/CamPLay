@@ -87,7 +87,7 @@ public partial class OutputPanel
             row.Children.Add(new Border
             {
                 Width = 34, Height = 36, CornerRadius = new CornerRadius(5), HorizontalAlignment = HorizontalAlignment.Left,
-                Background = (Brush)FindResource("Line"), Child = new Image { Source = customArtwork[i], Width = 30, Height = 32, Stretch = Stretch.Uniform }
+                Background = (Brush)FindResource("Line"), Child = new Image { Source = ArtworkImage.Thumbnail(customArtwork[i]), Width = 30, Height = 32, Stretch = Stretch.Uniform }
             });
             var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(1, 0, 5, 0), ToolTip = rule.ImagePath };
             details.Children.Add(new TextBlock { Text = rule.Name, FontWeight = FontWeights.Medium, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -130,7 +130,7 @@ public partial class OutputPanel
             RefreshArtworkTriggers();
         }
         UpdateArtworkActions();
-        dirty = true;
+        InvalidateVideo();
     }
 
     private void RefreshVoiceRules()
@@ -149,6 +149,7 @@ public partial class OutputPanel
         if (demo || artwork[(int)Pose.Loud] != null) items.Add(new((int)Pose.Loud, settings.Loud));
         if (demo || artwork[(int)Pose.Talking] != null) items.Add(new((int)Pose.Talking, settings.Talk));
         gate.Configure(items);
+        SyncMicrophone();
     }
 
     private void RefreshArtworkTriggers()

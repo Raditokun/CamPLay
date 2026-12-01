@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private ArtworkInput? artworkInput;
     private Guid? cameraSetupTab;
+    private bool workspaceDirty;
     internal SharedInputs Inputs { get; } = new();
     internal bool CameraSetupBusy => cameraSetupTab != null;
     internal bool Installing(Guid id) => cameraSetupTab == id;
@@ -22,6 +23,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         saveTimer.Tick += (_, _) => SaveWorkspace();
+        StateChanged += (_, _) => UpdateEditorVisibility();
+        IsVisibleChanged += (_, _) => UpdateEditorVisibility();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -66,17 +69,28 @@ public partial class MainWindow : Window
     {
         var selected = SelectedPanel;
         foreach (var panel in panels.Values) panel.Visibility = panel == selected ? Visibility.Visible : Visibility.Collapsed;
+        UpdateEditorVisibility();
         if (selected != null)
         {
-            workspace.Selected = selected.Tab.Id;
             Tabs.ScrollIntoView(Tabs.SelectedItem);
-            ScheduleSave();
+            if (workspace.Selected != selected.Tab.Id)
+            {
+                workspace.Selected = selected.Tab.Id;
+                ScheduleSave();
+            }
         }
         UpdateActions();
     }
 
+    private void UpdateEditorVisibility()
+    {
+        var visible = WindowState != WindowState.Minimized && IsVisible ? SelectedPanel : null;
+        foreach (var panel in panels.Values) panel.SetEditorVisible(panel == visible);
+    }
+
     private async void AddTab(object sender, RoutedEventArgs e)
     {
+        Inputs.ListDevices(refresh: true);
         var panel = AddPanel(workspace.Add());
         Tabs.SelectedIndex = Tabs.Items.Count - 1;
         // Keep the tab and settings if Windows registration is canceled.
@@ -155,6 +169,7 @@ public partial class MainWindow : Window
 
     internal void ScheduleSave()
     {
+        workspaceDirty = true;
         saveTimer.Stop();
         saveTimer.Start();
     }
@@ -162,14 +177,15 @@ public partial class MainWindow : Window
     private bool SaveWorkspace()
     {
         saveTimer.Stop();
-        try { workspace.Save(); return true; }
+        workspaceDirty = true;
+        try { workspace.Save(); workspaceDirty = false; return true; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { SelectedPanel?.SetNotice("Camplay could not save its output tabs."); return false; }
     }
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
-        SaveWorkspace();
+        if (workspaceDirty) SaveWorkspace();
         artworkInput?.Dispose();
         foreach (var panel in panels.Values) panel.Dispose();
     }

@@ -7,6 +7,7 @@ internal sealed class VoiceGate
 {
     private VoiceArtwork[] rules = [];
     private long[] lastReached = [];
+    public bool HasRules => rules.Length != 0;
 
     public void Configure(IEnumerable<VoiceArtwork> items)
     {

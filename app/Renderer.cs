@@ -8,46 +8,105 @@ internal sealed class Renderer
 {
     private const int Width = FrameOutput.Width;
     private const int Height = FrameOutput.Height;
+    private static readonly Rect Canvas = new(0, 0, Width, Height);
+    private static readonly SolidFrame Black = new(Brushes.Black);
+    private static readonly SolidFrame Green = new(Brushes.Lime);
+    private static readonly SolidFrame Blue = new(Brushes.Blue);
+    private static readonly SolidFrame Slate = new(Brush(23, 27, 43));
     private readonly DrawingVisual drawing = new();
-    private readonly RenderTargetBitmap target = new(Width, Height, 96, 96, PixelFormats.Pbgra32);
-    private readonly byte[] output = new byte[FrameOutput.Bytes];
+    private RenderTargetBitmap? target;
+    private BitmapSource? directCamera;
+    private SolidFrame solid = Black;
     private byte[] cameraPixels = [];
     private WriteableBitmap? adjusted;
-    public WriteableBitmap Preview { get; } = new(Width, Height, 96, 96, PixelFormats.Bgr32, null);
-    public byte[] Pixels => output;
 
     public void Draw(Settings settings, BitmapSource? image, Pose pose, bool sample)
     {
         var webcam = settings.Mode == "Webcam";
         var framing = webcam ? settings.Webcam : settings.Avatar;
+        solid = settings.Background switch
+        {
+            "Green screen" => Green,
+            "Blue screen" => Blue,
+            "Slate" => Slate,
+            _ => Black
+        };
+        var neutralColor = settings.Brightness == 0 && settings.Contrast == 100 && settings.Saturation == 100;
+        directCamera = null;
+        if (webcam && neutralColor && settings.Opacity == 100 && framing is { Size: 100, X: 0, Y: 0 } &&
+            image is { PixelWidth: Width, PixelHeight: Height } && image.Format == PixelFormats.Bgr32)
+        {
+            ReleaseTarget();
+            directCamera = image;
+            return;
+        }
+
+        if (image == null && (webcam || !sample))
+        {
+            ReleaseTarget();
+            return;
+        }
+
         using (var dc = drawing.RenderOpen())
         {
-            var background = settings.Background switch
-            {
-                "Green screen" => Brushes.Lime,
-                "Blue screen" => Brushes.Blue,
-                "Slate" => SampleSlates,
-                _ => Brushes.Black
-            };
-            dc.DrawRectangle(background, null, new Rect(0, 0, Width, Height));
-            dc.PushClip(new RectangleGeometry(new Rect(0, 0, Width, Height)));
+            dc.DrawRectangle(solid.Brush, null, Canvas);
             if (image != null)
             {
                 if (webcam)
                 {
-                    image = AdjustColor(image, settings);
+                    if (!neutralColor) image = AdjustColor(image, settings);
                     dc.PushOpacity(settings.Opacity / 100);
                 }
                 dc.DrawImage(image, Destination(image.PixelWidth, image.PixelHeight, framing));
                 if (webcam) dc.Pop();
             }
-            else if (sample && !webcam) DrawSample(dc, Destination(600, 600, framing), pose);
-            dc.Pop();
+            else DrawSample(dc, Destination(600, 600, framing), pose);
         }
+        target ??= new(Width, Height, 96, 96, PixelFormats.Pbgra32);
         target.Clear();
         target.Render(drawing);
-        target.CopyPixels(output, FrameOutput.Stride, 0);
-        Preview.WritePixels(new Int32Rect(0, 0, Width, Height), output, FrameOutput.Stride, 0);
+    }
+
+    private void ReleaseTarget()
+    {
+        if (target == null) return;
+        drawing.RenderOpen().Close();
+        target = null;
+    }
+
+    public unsafe void CopyPixels(IntPtr destination)
+    {
+        var bitmap = directCamera ?? target;
+        if (bitmap != null)
+            bitmap.CopyPixels(Int32Rect.Empty, destination, FrameOutput.Bytes, FrameOutput.Stride);
+        else
+            new Span<uint>(destination.ToPointer(), Width * Height).Fill(solid.Pixel);
+    }
+
+    public ImageSource UpdatePreview(ref WriteableBitmap? preview)
+    {
+        if (target == null)
+        {
+            preview = null;
+            return (ImageSource?)directCamera ?? solid.Preview;
+        }
+        preview ??= new(Width, Height, 96, 96, PixelFormats.Bgr32, null);
+        var bounds = new Int32Rect(0, 0, Width, Height);
+        preview.Lock();
+        try
+        {
+            target.CopyPixels(bounds, preview.BackBuffer, preview.BackBufferStride * Height, preview.BackBufferStride);
+            preview.AddDirtyRect(bounds);
+        }
+        finally { preview.Unlock(); }
+        return preview;
+    }
+
+
+    public void ReleaseCamera()
+    {
+        cameraPixels = [];
+        adjusted = null;
     }
 
     private static Rect Destination(int width, int height, Framing framing)
@@ -60,7 +119,6 @@ internal sealed class Renderer
 
     private BitmapSource AdjustColor(BitmapSource image, Settings s)
     {
-        if (s.Brightness == 0 && s.Contrast == 100 && s.Saturation == 100) return image;
         var width = image.PixelWidth;
         var height = image.PixelHeight;
         var stride = width * 4;
@@ -84,7 +142,22 @@ internal sealed class Renderer
         return adjusted;
     }
 
-    private static readonly Brush SampleSlates = Brush(23, 27, 43);
+    private sealed class SolidFrame
+    {
+        public SolidColorBrush Brush { get; }
+        public DrawingImage Preview { get; }
+        public uint Pixel { get; }
+
+        public SolidFrame(SolidColorBrush brush)
+        {
+            Brush = brush;
+            Preview = new(new GeometryDrawing(brush, null, new RectangleGeometry(Canvas)));
+            Preview.Freeze();
+            var color = brush.Color;
+            Pixel = 0xff000000u | (uint)color.R << 16 | (uint)color.G << 8 | color.B;
+        }
+    }
+
     private static readonly Brush SampleLilac = Brush(192, 168, 255);
     private static readonly Brush SampleMint = Brush(140, 237, 213);
     private static readonly Brush SamplePink = Brush(255, 183, 208);

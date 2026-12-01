@@ -1,9 +1,29 @@
+using System.Runtime.InteropServices;
+
 namespace Camplay;
 
 // The same physical input can feed several tabs without opening the driver twice.
 internal sealed class SharedInputs
 {
     private readonly Dictionary<(bool Camera, string Id), Channel> channels = [];
+    private Task<(List<Device>, string?)>? cameras;
+    private Task<(List<Device>, string?)>? microphones;
+
+    public (Task<(List<Device>, string?)> Cameras, Task<(List<Device>, string?)> Microphones) ListDevices(bool refresh)
+    {
+        if (cameras == null || refresh) cameras = Task.Run(() => ReadDevices(true));
+        if (microphones == null || refresh) microphones = Task.Run(() => ReadDevices(false));
+        return (cameras, microphones);
+    }
+
+    private static (List<Device>, string?) ReadDevices(bool isCamera)
+    {
+        try { return (InputSession.List(isCamera), null); }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        { return ([], "Camplay’s device component could not load. Open the latest Camplay.exe and try again."); }
+        catch (COMException ex)
+        { return ([], $"Could not list {(isCamera ? "cameras" : "microphones")} (0x{ex.HResult:X8})."); }
+    }
 
     public Lease Acquire(bool camera, string id)
     {

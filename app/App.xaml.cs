@@ -95,8 +95,8 @@ public partial class App : Application
         catch { output.Dispose(); Shutdown(2); return; }
         var pixels = new byte[FrameOutput.Bytes];
         var renderer = new Renderer();
+        var secondRenderer = second == null ? null : new Renderer();
         var settings = new Settings { Avatar = new Framing() };
-        var cameraPixels = new byte[FrameOutput.Bytes];
         var start = Environment.TickCount64;
         var phase = -1;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
@@ -120,18 +120,17 @@ public partial class App : Application
                     PixelFormats.Bgr32, null, pixels, FrameOutput.Stride);
                 settings.Mode = next == 0 ? "Webcam" : "Avatar";
                 renderer.Draw(settings, image, Pose.Idle, false);
-                if (second != null)
+                if (secondRenderer != null)
                 {
-                    Buffer.BlockCopy(renderer.Pixels, 0, cameraPixels, 0, cameraPixels.Length);
                     Array.Fill(pixels, next == 0 ? (byte)55 : (byte)115, 0, pixels.Length / 2);
                     Array.Fill(pixels, next == 0 ? (byte)145 : (byte)210, pixels.Length / 2, pixels.Length / 2);
                     image = BitmapSource.Create(FrameOutput.Width, FrameOutput.Height, 96, 96,
                         PixelFormats.Bgr32, null, pixels, FrameOutput.Stride);
-                    renderer.Draw(settings, image, Pose.Idle, false);
+                    secondRenderer.Draw(settings, image, Pose.Idle, false);
                 }
             }
-            var firstSent = output.Send(second == null ? renderer.Pixels : cameraPixels, phase != next);
-            var secondSent = second?.Send(renderer.Pixels, phase != next) ?? true;
+            var firstSent = output.Send(renderer, phase != next);
+            var secondSent = second?.Send(secondRenderer!, phase != next) ?? true;
             if (firstSent && secondSent) phase = next;
         };
         timer.Start();
